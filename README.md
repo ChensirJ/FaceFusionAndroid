@@ -6,7 +6,7 @@
 
 > **纯本地离线 Android 照片 & 视频换脸工具（Kotlin + Jetpack Compose + ONNX Runtime QNN）**，支持高通骁龙 NPU / GPU / CPU 硬件加速，零云端上传、内置本地离线 NSFW 安全拦截。
 >
-> 配套 macOS 原生版本见：[FaceFusionMac](https://github.com/ChensirJ/FaceFusionMac)
+> 📦 [下载最新版 APK（内置全部离线模型，开箱即用）](https://github.com/ChensirJ/FaceFusionAndroid/releases/latest) · 配套 macOS 原生版本：[FaceFusionMac](https://github.com/ChensirJ/FaceFusionMac)
 
 ---
 
@@ -101,3 +101,13 @@ FaceFusionAndroid/
 
 - 本项目源码采用 [MIT License](LICENSE) 开源；第三方预训练模型权重归原作者所有并受其各自协议约束，本仓库不直接分发权重文件。
 - **请严格遵守法律法规！本项目仅限本人自拍娱乐、技术学习与合法授权的创意用途，严禁用于任何未经他人授权的肖像处理、恶搞、造谣、低俗或违法用途。**
+
+---
+
+## ☕ 请作者喝杯咖啡
+
+如果这个免费开源的本地离线换脸 App 帮到了你，欢迎扫码赞赏支持持续更新和维护，感谢各位大佬！
+
+<p align="center">
+  <img src="docs/sponsor.jpg" width="260" alt="赞赏码" />
+</p>
