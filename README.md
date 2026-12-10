@@ -1,6 +1,10 @@
 # 幻颜 · FaceFusionAndroid
 
 <p align="center">
+  <strong>简体中文</strong> | <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   <img src="docs/icon.png" width="128" alt="幻颜 MorphoFace 图标" />
 </p>
 
