@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f2f5fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#10141d" media="(prefers-color-scheme: dark)">
+<title>幻颜 · 网页版</title>
+<style>
+:root{color-scheme:light dark;--bg:#f2f5fb;--card:#fff;--text:#18243b;--muted:#52627c;--line:#d7dfed;--well:#eaf0fc;--blue:#3458b5}
+@media(prefers-color-scheme:dark){:root{--bg:#10141d;--card:#181e2a;--text:#e9eef8;--muted:#b4bfd5;--line:#364057;--well:#222c40;--blue:#aabfff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:48px 20px}h1{font-size:38px;letter-spacing:-.06em;margin:0}header p{margin:4px 0 24px;color:var(--muted)}
+form,section{padding:20px;background:var(--card);border:1px solid var(--line);border-radius:20px}
+.inputs{display:grid;grid-template-columns:1fr 1fr;gap:12px}.tile{display:grid;gap:10px;min-width:0;padding:14px;border-radius:12px;background:var(--well)}
+.tile span{font-weight:650}.tile input{width:100%;font:inherit;font-size:.9rem}.tile img{width:100%;height:160px;object-fit:contain}
+button,a.action{display:inline-block;border:0;border-radius:12px;font:inherit;font-weight:650;padding:10px 18px;background:#3458b5;color:#fff;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.actions{margin-top:16px}#status{color:var(--muted);margin:10px 0 0;min-height:1.5em}
+[hidden]{display:none!important}.offline{margin-top:16px}.offline p{color:var(--muted);margin:8px 0}
+.offline button{margin-top:4px}
+section{margin-top:16px}section img{display:block;max-width:100%;max-height:480px;margin:0 auto 14px;border-radius:12px}h2{margin:0 0 12px;font-size:1.2rem}
+@media(max-width:460px){main{padding-top:26px}.inputs{grid-template-columns:1fr}.tile img{height:130px}}
+</style>
+<main>
+<header><h1>幻颜</h1><p>照片在浏览器本地处理，无需上传。</p></header>
+<form>
+  <div class="inputs">
+    <label class="tile"><span>参考人脸</span><input id="source" type="file" accept="image/*" required><img id="source-preview" alt="参考照片预览" hidden></label>
+    <label class="tile"><span>目标照片</span><input id="target" type="file" accept="image/*" required><img id="target-preview" alt="目标照片预览" hidden></label>
+  </div>
+  <div class="actions"><button id="start">开始换脸</button></div>
+  <p id="status" role="status">首次运行需要加载约 572 MB 的模型。</p>
+</form>
+<section id="result" hidden>
+  <h2>换脸结果</h2>
+  <img id="output" alt="换脸后的目标照片">
+  <a id="download" class="action" download="幻颜.png">下载 PNG</a>
+</section>
+<section class="offline">
+  <h2>离线使用</h2>
+  <p id="offline-status" role="status">正在检查离线支持…</p>
+  <button id="save-offline" type="button" disabled>保存离线模型</button>
+  <p>iPhone 可从 Safari 的分享菜单添加到主屏幕，再打开应用保存模型。</p>
+</section>
+</main>
+<script type="module" src="/download-app.mjs"></script>
+</html>

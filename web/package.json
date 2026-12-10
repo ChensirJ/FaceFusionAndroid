@@ -1,0 +1,1 @@
+{"name":"morphoface-web","private":true,"type":"module","scripts":{"start":"node serve.mjs"},"dependencies":{"onnxruntime-web":"1.24.3"}}

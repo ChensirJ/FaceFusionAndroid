@@ -1,0 +1,27 @@
+# macOS & IDE
+.DS_Store
+.idea/
+*.iml
+.vscode/
+local.properties
+
+# Gradle & Android Build Outputs
+.gradle/
+build/
+app/build/
+release/
+*.apk
+*.aab
+
+# Signing Keys & Secrets (NEVER commit!)
+*.jks
+*.keystore
+keystore.properties
+
+# Large ONNX Model Weights (users place locally in app/src/main/assets/models/)
+*.onnx
+*.onnx_data
+app/src/main/assets/models/
+
+# Raw scratch assets
+icon_source.png
