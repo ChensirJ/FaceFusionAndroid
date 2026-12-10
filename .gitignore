@@ -25,3 +25,5 @@ app/src/main/assets/models/
 
 # Raw scratch assets
 icon_source.png
+
+.kotlin/
