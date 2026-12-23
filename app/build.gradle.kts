@@ -13,8 +13,8 @@ android {
         applicationId = "com.local.morphoface"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.0.3"
 
         ndk {
             // OnePlus 15 (Snapdragon 8 Elite Gen 5) is arm64-v8a only -> keeps APK super lean!

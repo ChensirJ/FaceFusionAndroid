@@ -5,103 +5,57 @@
 </p>
 
 <p align="center">
-  <img src="docs/icon.png" width="128" alt="MorphoFace App Icon" />
+  <img src="docs/icon.png" width="128" alt="MorphoFace Icon" />
 </p>
 
-> **100% Offline Local Android Photo & Video Face Swap App (Kotlin + Jetpack Compose + ONNX Runtime QNN)** — with Qualcomm Snapdragon NPU / GPU / CPU hardware acceleration, zero cloud uploads, and built-in offline NSFW safety guard.
+> **100% Offline Android Photo / Video Face Swap & Old Photo Colorization Studio (Kotlin + Jetpack Compose + ONNX Runtime QNN)** with Qualcomm Snapdragon NPU / GPU / NNAPI / CPU acceleration and built-in offline NSFW Guard.
 >
-> 📦 [Download Latest Release APK (All-in-One with bundled offline models)](https://github.com/ChensirJ/FaceFusionAndroid/releases/latest) · Companion macOS Native App: [FaceFusionMac](https://github.com/ChensirJ/FaceFusionMac)
+> 📦 [Download v1.0.3 APK (All Offline Models Bundled)](https://github.com/ChensirJ/FaceFusionAndroid/releases/tag/v1.0.3) · Companion macOS Native App: [FaceFusionMac](https://github.com/ChensirJ/FaceFusionMac)
 
 ---
 
-## ✨ Features
+## ✨ Features (v1.0.3)
 
-- **🖼️ Offline Photo & 🎬 Video Face Swap**
-  - Powered by **HyperSwap 1A 256** face swapper + **YuNet** 5-point face landmark detector + **ArcFace W600K R50** 512-dim identity embeddings
-  - Video mode includes temporal landmark stabilization (`VideoFaceStabilizer`) and hardware-accelerated export (`VideoSwapExporter`)
-  - Multi-face selection (`Largest`, `All`, `Leftmost`, `Rightmost`) with before/after comparison toggle
-- **⚡ Multi-Backend Hardware Acceleration**
-  - Built on `onnxruntime-android-qnn:1.29.0` with hot-switchable **QNN NPU / GPU / CPU** backends in the top toolbar
-  - Compatible with **Android 8.0+ (API 26–35, `arm64-v8a`)** devices
-- **🛡️ Built-in Offline NSFW Guard**
-  - Integrates Marqo `nsfw_2.onnx` (Apache-2.0) tuned for standalone high-confidence detection (> 90% probability) to minimize false positives on clothed portraits/swimwear while reliably blocking explicit nudity
-  - 100% on-device inference — **never uploads your photos or videos to any server**
-- **🔐 Guided Startup Permissions**
-  - Automatically adapts to Android 8–16 media/storage permission models on first launch, with one-tap grant, direct shortcut to App Permission Settings if previously denied, and automatic state refresh on return
+- **🎛️ Streamlined Mobile UI + Full FaceFusion Controls & Scenario Presets**
+  - Clean **Photo Swap / Video Swap** top tabs with a 3-step workflow: Reference Faces → Horizontal Preset Chips → Preview & Run.
+  - **Separate Photo & Video Presets**: 7 built-in Photo presets + 8 built-in Video presets (including Fast Cuts & Head Turns, Old Photo/Video Colorizer, 512 Pixel Boost, Glasses Protection, Multi-Person, Low-Light, Fast 480p), plus **Save New, Overwrite, Delete, Reset, and JSON Import/Export**.
+  - 4-tab BottomSheet (**Effects / Mask / Face / Export**): **Pixel Boost (`256×256` / `512×512`)**, swap blend, Reinhard color transfer, multi-source ArcFace blending, combinable Oval/Box masks with 4-side padding, glasses protection, `One / Many / Reference Match` face selection, video time-range trimming, bitrate/resolution cap, and Face Debugger overlay.
+- **🎨 Built-in Old Photo & Video Colorizer (DeOldify FP16)**
+  - Bundles FP16 `deoldify_artistic.onnx` (~122 MB), preserving 100% original high-resolution luminance (`Y`) while blending predicted chrominance.
+  - Works **standalone without a reference face** or chained with Face Swap.
+- **⚡ Hardware Acceleration & Performance Optimizations**
+  - Auto-selects **Qualcomm QNN NPU (Hexagon FP16) / Adreno GPU / Android NNAPI / ARM64 XNNPACK** on Android 8.0+ (`arm64-v8a`).
+  - **1 FPS video NSFW sampling**, **bulk row YUV420 encoder writes**, **zero-GC reusable YuNet & swap buffers**, **in-place compositing**, and instant scene-cut/head-turn landmark snapping with zero dropped frames.
+- **🛡️ Offline NSFW Guard**
+  - Built-in Marqo `nsfw_2.onnx` running 100% on-device with zero cloud uploads.
 
 ---
 
-## 📋 Model Preparation (For Building From Source)
+## 📋 Bundled Models
 
-Large third-party ONNX model weights are excluded from git (`.gitignore`). If you download the prebuilt APK from [Releases](https://github.com/ChensirJ/FaceFusionAndroid/releases/latest), all 4 models are already bundled inside. To build from source, prepare these **4 ONNX models** (from [FaceFusion](https://github.com/facefusion/facefusion) assets):
+Place the 5 ONNX models in `app/src/main/assets/models/` before building a self-contained APK:
 
 | Model File | Purpose | Approx. Size |
 | :--- | :--- | :--- |
-| `yunet_2023_mar.onnx` | Face detection & 5-point landmarks | ~230 KB |
+| `yunet_2023_mar.onnx` | Face & 5-point landmark detection | ~230 KB |
 | `arcface_w600k_r50.onnx` | 512-dim ArcFace identity embedding | ~166 MB |
 | `hyperswap_1a_256.onnx` | 256×256 high-fidelity face swapper | ~384 MB |
-| `nsfw_2.onnx` | Marqo local offline NSFW safety classifier | ~21 MB |
-
-You can provide the models in either of two ways:
-1. **Bundle into APK (out-of-the-box)**: Place all 4 `.onnx` files in `app/src/main/assets/models/` before building;
-2. **Import on device (slim APK)**: Build and install without bundled assets, then tap **Import Models** in the app or push via `scripts/deploy_to_phone.sh`.
+| `deoldify_artistic.onnx` | FP16 old photo / video colorizer | ~122 MB |
+| `nsfw_2.onnx` | Marqo offline NSFW safety guard | ~21 MB |
 
 ---
 
-## 🛠️ Build & Install
+## 🛠️ Build From Source
 
-### 1. Clone the repository
 ```bash
 git clone https://github.com/ChensirJ/FaceFusionAndroid.git
 cd FaceFusionAndroid
-```
-
-### 2. Build APK (Requires JDK 17+ & Android SDK 35)
-```bash
-# Debug build
-gradle assembleDebug
-
-# Release build (falls back to debug signing automatically if keystore env vars are not set)
-export MORPHOFACE_KEYSTORE="/path/to/your_release.jks"
-export MORPHOFACE_KEY_ALIAS="your_alias"
-export MORPHOFACE_STORE_PASSWORD="your_store_password"
-export MORPHOFACE_KEY_PASSWORD="your_key_password"
-gradle assembleRelease
-```
-
-### 3. Deploy to a connected device via ADB (Optional)
-```bash
-export FACEFUSION_MODELS_SRC="/path/to/facefusion/.assets/models"
-bash scripts/deploy_to_phone.sh
-```
-
----
-
-## 📁 Project Structure
-
-```text
-FaceFusionAndroid/
-├── app/
-│   ├── build.gradle.kts                               # Gradle config & ONNX Runtime QNN dependency
-│   └── src/main/
-│       ├── AndroidManifest.xml                        # Media permissions & QNN/OpenCL native libs
-│       └── java/com/local/facefusionandroid/
-│           ├── MainActivity.kt                        # Jetpack Compose UI & startup permission flow
-│           ├── StudioViewModel.kt                     # Photo/video state & async pipeline management
-│           └── engine/
-│               ├── QnnSwapEngine.kt                   # ONNX Runtime (QNN/CPU) swapper + NSFW Guard
-│               ├── YuNetDetector.kt                   # YuNet face & 5-point landmark detector
-│               ├── VideoFaceStabilizer.kt             # Temporal landmark smoothing for video
-│               ├── VideoSwapExporter.kt               # MediaCodec frame-by-frame video exporter
-│               ├── ModelSpecs.kt                      # Model metadata & backend options
-│               └── MathUtils.kt                       # Umeyama similarity transform & warp templates
-└── scripts/
-    └── deploy_to_phone.sh                             # ADB install & model push helper script
+gradle assembleDebug   # or gradle assembleRelease
 ```
 
 ---
 
 ## ⚠️ Ethical Use & License
 
-- Source code is licensed under the [MIT License](LICENSE). Third-party pre-trained weights remain subject to their respective licenses and are not distributed in this repository.
-- **Do not use this software for any illegal, non-consensual, deceptive, or harmful purpose.** Users are solely responsible for complying with applicable laws and obtaining consent before processing any person's likeness.
+- Licensed under the [MIT License](LICENSE). Third-party model weights are not distributed in this repository.
+- **Do not use this software for any illegal, non-consensual, deceptive, or harmful purpose.**

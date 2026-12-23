@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -50,7 +51,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import java.util.Locale
 import com.local.facefusionandroid.engine.ComputeBackend
-import com.local.facefusionandroid.engine.FaceSelector
+import com.local.facefusionandroid.engine.FaceSelectorMode
+import com.local.facefusionandroid.engine.PresetScope
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF3656B7),
@@ -196,8 +198,20 @@ fun MorphoFaceApp(vm: StudioViewModel = viewModel()) {
     }
 
     val sourcePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
+    ) { uris -> if (uris.isNotEmpty()) vm.addSourceFaces(uris) }
+
+    val targetRefPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
-    ) { uri -> uri?.let { vm.setSourceFace(it) } }
+    ) { uri -> uri?.let { vm.setTargetReferenceFace(it) } }
+
+    val presetExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> uri?.let { vm.exportSelectedPresetToUri(it) } }
+
+    val presetImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { vm.importPresetFromUri(it) } }
 
     val targetPhotoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -226,6 +240,28 @@ fun MorphoFaceApp(vm: StudioViewModel = viewModel()) {
     ) { uris -> if (uris.isNotEmpty()) vm.importModelFiles(uris) }
 
     var backendMenuExpanded by remember { mutableStateOf(false) }
+    var showAdvancedSettings by remember { mutableStateOf(false) }
+
+    if (showAdvancedSettings) {
+        AdvancedSettingsSheet(
+            state = state,
+            onDismiss = { showAdvancedSettings = false },
+            onUpdateConfig = vm::updateConfig,
+            onSaveNewPreset = vm::saveNewPreset,
+            onUpdatePreset = vm::updateSelectedPreset,
+            onDeletePreset = vm::deleteSelectedPreset,
+            onExportPreset = {
+                val base = state.selectedPreset?.name?.ifBlank { "preset" } ?: "preset"
+                presetExportLauncher.launch("$base.json")
+            },
+            onImportPreset = { presetImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+            onResetDefaults = vm::resetAllSettings,
+            onPickTargetReference = {
+                targetRefPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onClearTargetReference = vm::clearTargetReferenceFace
+        )
+    }
 
     if (showPermissionDialog && !hasPermissions && state.nsfwAlert == null) {
         val perms = requiredMediaPermissions()
@@ -280,11 +316,45 @@ fun MorphoFaceApp(vm: StudioViewModel = viewModel()) {
         )
     }
 
+    var diagnosticTapCount by remember { mutableIntStateOf(0) }
+    var lastDiagnosticTap by remember { mutableLongStateOf(0L) }
+    var diagnosticText by remember { mutableStateOf<String?>(null) }
+    diagnosticText?.let { report ->
+        AlertDialog(
+            onDismissRequest = { diagnosticText = null },
+            title = { Text("本机诊断") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text("仅记录机型、处理阶段和错误类型，不含照片或文件路径。")
+                    Text(report, modifier = Modifier.padding(top = 12.dp))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("幻颜诊断", report))
+                    diagnosticText = null
+                }) { Text("复制日志") }
+            },
+            dismissButton = { TextButton(onClick = { diagnosticText = null }) { Text("关闭") } }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text("幻颜", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("幻颜", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            diagnosticTapCount = if (now - lastDiagnosticTap > 1200L) 1 else diagnosticTapCount + 1
+                            lastDiagnosticTap = now
+                            if (diagnosticTapCount >= 7) {
+                                diagnosticTapCount = 0
+                                val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                                diagnosticText = FaceDiagnostics.snapshot(version ?: "unknown")
+                            }
+                        })
                 },
                 actions = {
                     Box {
@@ -380,179 +450,234 @@ fun MorphoFaceApp(vm: StudioViewModel = viewModel()) {
                 }
             }
 
+            // Clean Photo / Video mode switch at the top
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = state.workspaceScope == PresetScope.PHOTO,
+                    onClick = { vm.setWorkspaceScope(PresetScope.PHOTO) },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    icon = { Icon(Icons.Default.Photo, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                ) { Text("图片换脸") }
+                SegmentedButton(
+                    selected = state.workspaceScope == PresetScope.VIDEO,
+                    onClick = { vm.setWorkspaceScope(PresetScope.VIDEO) },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    icon = { Icon(Icons.Default.Movie, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                ) { Text("视频换脸") }
+            }
+
+            // Step 1: Compact Reference Face Card (supports 1 or multiple faces)
             OutlinedCard(shape = panelShape, colors = panelColors, border = panelBorder) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.primaryContainer)
-                            .clickable {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.primaryContainer)
+                                .clickable {
+                                    sourcePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (state.sourceFace != null) {
+                                Image(
+                                    bitmap = state.sourceFace!!.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(Icons.Default.Face, null, tint = colors.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("① 参考人脸", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    state.isPreparingSource -> "正在提取特征…"
+                                    state.sourceDiagnostic != null -> state.sourceDiagnostic!!
+                                    state.sourceFaces.isEmpty() -> "选 1 张清晰正脸（可加多张融合）"
+                                    state.sourceFaceValid -> "✓ 已就绪（${state.validSourceCount} 张融合）"
+                                    else -> "未检测到清晰人脸"
+                                },
+                                fontSize = 12.sp,
+                                color = when {
+                                    state.sourceFaces.isEmpty() -> colors.onSurfaceVariant
+                                    state.sourceFaceValid -> successColor
+                                    else -> warningColor
+                                }
+                            )
+                        }
+                        if (state.sourceFaces.isNotEmpty()) {
+                            TextButton(
+                                enabled = state.videoProgress == null && !state.isPreparingSource,
+                                onClick = vm::clearSourceFaces,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) { Text("清空", fontSize = 12.sp) }
+                        }
+                        FilledTonalButton(
+                            enabled = state.videoProgress == null && !state.isPreparingSource,
+                            onClick = {
                                 sourcePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (state.sourceFace != null) {
-                            Image(
-                                bitmap = state.sourceFace!!.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(Icons.Default.Face, null, tint = colors.onPrimaryContainer, modifier = Modifier.size(24.dp))
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(if (state.sourceFaces.isEmpty()) "选择" else "+ 添加", fontSize = 12.sp)
                         }
                     }
 
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("参考人脸", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            when {
-                                state.sourceFace == null -> "使用清晰的正脸照"
-                                state.sourceFaceValid -> "✓ 人脸特征已就绪"
-                                else -> "⚠ 未检测到清晰人脸"
-                            },
-                            fontSize = 12.sp,
-                            color = when {
-                                state.sourceFace == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                state.sourceFaceValid -> successColor
-                                else -> warningColor
+                    if (state.sourceFaces.size > 1) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            state.sourceFaces.forEachIndexed { idx, bmp ->
+                                Box(modifier = Modifier.size(44.dp)) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(16.dp)
+                                            .clickable { vm.removeSourceFace(idx) }
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "移除", tint = Color.White, modifier = Modifier.padding(2.dp))
+                                    }
+                                }
                             }
-                        )
-                    }
-
-                    TextButton(
-                        enabled = state.videoProgress == null && !state.isPreparingSource,
-                        onClick = {
-                            sourcePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(if (state.sourceFace == null) "选择" else "更换", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
 
-            OutlinedCard(shape = panelShape, colors = panelColors, border = panelBorder) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("目标照片", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            // Step 2: One-line Preset Chips + Settings button
+            PresetQuickBar(
+                state = state,
+                onApplyPreset = vm::applyPreset,
+                onOpenSettings = { showAdvancedSettings = true }
+            )
 
-                    val displayBmp = if (state.showOriginalPhoto) state.targetPhoto else (state.resultPhoto ?: state.targetPhoto)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (displayBmp == null) 184.dp else 300.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (displayBmp == null) colors.surfaceContainerHigh else Color.Black)
-                            .clickable {
-                                targetPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (displayBmp != null) {
-                            Image(
-                                bitmap = displayBmp.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
-                                    Icon(
-                                        Icons.Default.AddPhotoAlternate,
-                                        contentDescription = null,
-                                        tint = colors.onPrimaryContainer,
-                                        modifier = Modifier.padding(12.dp).size(24.dp)
-                                    )
-                                }
-                                Text("选择目标照片", color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                        if (state.isProcessingPhoto) {
-                            CircularProgressIndicator()
-                        }
-                    }
+            // Step 3: Active Workspace (Photo OR Video — never both stacked!)
+            if (state.workspaceScope == PresetScope.PHOTO) {
+                OutlinedCard(shape = panelShape, colors = panelColors, border = panelBorder) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("② 目标照片", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("替换范围", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FaceSelector.entries.forEach { selector ->
-                                FilterChip(
-                                    selected = state.config.faceSelector == selector,
-                                    onClick = { vm.setFaceSelector(selector) },
-                                    label = { Text(selector.label) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = colors.primaryContainer,
-                                        selectedLabelColor = colors.onPrimaryContainer
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (state.targetPhoto != null) {
-                            OutlinedButton(
-                                onClick = {
+                        val displayBmp = if (state.showOriginalPhoto) state.targetPhoto else (state.resultPhoto ?: state.targetPhoto)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (displayBmp == null) 220.dp else 340.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (displayBmp == null) colors.surfaceContainerHigh else Color.Black)
+                                .clickable {
                                     targetPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("更换照片") }
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (displayBmp != null) {
+                                Image(
+                                    bitmap = displayBmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
+                                        Icon(
+                                            Icons.Default.AddPhotoAlternate,
+                                            contentDescription = null,
+                                            tint = colors.onPrimaryContainer,
+                                            modifier = Modifier.padding(12.dp).size(26.dp)
+                                        )
+                                    }
+                                    Text("点击选择目标照片", color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            if (state.isProcessingPhoto) {
+                                CircularProgressIndicator()
+                            }
                         }
 
-                        Button(
-                            onClick = { vm.processPhoto() },
-                            enabled = state.targetPhoto != null && state.sourceFaceValid && !state.isProcessingPhoto && state.videoProgress == null,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(if (state.isProcessingPhoto) "正在换脸…" else "开始换脸") }
-                    }
-
-                    if (state.resultPhoto != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            FilterChip(
-                                selected = state.showOriginalPhoto,
-                                onClick = { vm.toggleCompareOriginal(!state.showOriginalPhoto) },
-                                label = { Text(if (state.showOriginalPhoto) "当前：原图" else "对比原图") }
-                            )
-                            Spacer(Modifier.weight(1f))
-                            FilledTonalButton(onClick = {
-                                vm.saveResultPhotoToGallery()
-                                Toast.makeText(context, "已保存到相册", Toast.LENGTH_SHORT).show()
-                            }) {
-                                Icon(Icons.Default.SaveAlt, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("保存到相册")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            if (state.targetPhoto != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        targetPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("换图") }
                             }
+
+                            val canRunPhoto = (state.config.swapEnabled && state.sourceFaceValid) || state.config.colorizerEnabled
+                            val photoActionLabel = when {
+                                state.isProcessingPhoto -> "正在处理…"
+                                !state.config.swapEnabled && state.config.colorizerEnabled -> "开始上色"
+                                state.config.swapEnabled && state.config.colorizerEnabled -> "换脸 + 上色"
+                                else -> "开始换脸"
+                            }
+                            Button(
+                                onClick = { vm.processPhoto() },
+                                enabled = state.targetPhoto != null && canRunPhoto && !state.isProcessingPhoto && state.videoProgress == null,
+                                modifier = Modifier.weight(1.5f)
+                            ) { Text(photoActionLabel) }
+                        }
+
+                        if (state.resultPhoto != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(
+                                    selected = state.showOriginalPhoto,
+                                    onClick = { vm.toggleCompareOriginal(!state.showOriginalPhoto) },
+                                    label = { Text(if (state.showOriginalPhoto) "当前：原图" else "对比原图") }
+                                )
+                                Spacer(Modifier.weight(1f))
+                                FilledTonalButton(onClick = {
+                                    vm.saveResultPhotoToGallery()
+                                    Toast.makeText(context, "已保存到相册", Toast.LENGTH_SHORT).show()
+                                }) {
+                                    Icon(Icons.Default.SaveAlt, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("保存到相册")
+                                }
+                            }
+                        }
+
+                        if (state.statusMessage.isNotBlank()) {
+                            Text(state.statusMessage, fontSize = 12.sp, color = colors.onSurfaceVariant)
                         }
                     }
                 }
-            }
-
-            OutlinedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = panelShape,
-                colors = panelColors,
-                border = panelBorder
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    VideoWorkspace(
-                        state = state,
-                        onChoose = {
-                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        },
-                        onProcess = vm::processVideo,
-                        onCancel = vm::cancelVideo,
-                        onProtectGlasses = vm::setProtectVideoGlasses,
-                        onSave = saveVideo
-                    )
+            } else {
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = panelShape,
+                    colors = panelColors,
+                    border = panelBorder
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        VideoWorkspace(
+                            state = state,
+                            onChoose = {
+                                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            },
+                            onProcess = vm::processVideo,
+                            onCancel = vm::cancelVideo,
+                            onOpenSettings = { showAdvancedSettings = true },
+                            onSave = saveVideo
+                        )
+                    }
                 }
             }
 
@@ -569,7 +694,7 @@ private fun VideoWorkspace(
     onChoose: () -> Unit,
     onProcess: () -> Unit,
     onCancel: () -> Unit,
-    onProtectGlasses: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
     onSave: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -578,11 +703,31 @@ private fun VideoWorkspace(
     val progress = state.videoProgress
     var showResult by remember(original, result) { mutableStateOf(result != null) }
 
-    Text("视频换脸", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("② 目标视频", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        TextButton(onClick = onOpenSettings, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("裁剪 / 参数", fontSize = 12.sp)
+        }
+    }
     if (original == null) {
-        Text("选择单人视频，在手机上离线处理。", style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurfaceVariant)
-        OutlinedButton(onClick = onChoose, modifier = Modifier.fillMaxWidth()) { Text("选择视频") }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(190.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceContainerHigh)
+                .clickable(onClick = onChoose),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
+                    Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.padding(12.dp).size(26.dp))
+                }
+                Text("点击选择目标视频", color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
+            }
+        }
     } else if (progress != null) {
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -602,24 +747,26 @@ private fun VideoWorkspace(
         val showingResult = showResult && result != null
         val preview = if (showingResult) result ?: original else original
         key(preview) { InlineVideoPreview(preview) }
-        if (!showingResult) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("保护眼镜", modifier = Modifier.weight(1f))
-                Switch(checked = state.config.protectVideoGlasses, onCheckedChange = onProtectGlasses)
-            }
-        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onChoose, enabled = !state.isSavingVideo, modifier = Modifier.weight(1f)) {
-                Text("更换视频")
+                Text("换视频")
+            }
+            val canRunVideo = (state.config.swapEnabled && state.sourceFaceValid) || state.config.colorizerEnabled
+            val videoActionLabel = when {
+                state.isSavingVideo -> "正在保存…"
+                showingResult -> "保存到相册"
+                !state.config.swapEnabled && state.config.colorizerEnabled -> "开始上色"
+                state.config.swapEnabled && state.config.colorizerEnabled -> "换脸 + 上色"
+                else -> "开始换脸"
             }
             Button(
                 onClick = if (showingResult) onSave else onProcess,
                 enabled = !state.isSavingVideo && (showingResult || (
-                    state.modelsReady && state.sourceFaceValid && !state.isPreparingSource && !state.isProcessingPhoto
+                    state.modelsReady && canRunVideo && !state.isPreparingSource && !state.isProcessingPhoto
                 )),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1.5f)
             ) {
-                Text(if (state.isSavingVideo) "正在保存…" else if (showingResult) "保存到相册" else "开始换脸")
+                Text(videoActionLabel)
             }
         }
     }

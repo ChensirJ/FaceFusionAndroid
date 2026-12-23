@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -14,48 +15,65 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.local.facefusionandroid.engine.ComputeBackend
-import com.local.facefusionandroid.engine.FaceSelector
-import com.local.facefusionandroid.engine.ProcessConfig
-import com.local.facefusionandroid.engine.QnnSwapEngine
-import com.local.facefusionandroid.engine.VideoSwapExporter
+import com.local.facefusionandroid.engine.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 data class StudioUiState(
+    val workspaceScope: PresetScope = PresetScope.PHOTO,
     val config: ProcessConfig = ProcessConfig(),
+    val presets: List<ScenarioPreset> = emptyList(),
+    val selectedPhotoPresetId: String = "builtin.photo.standard",
+    val selectedVideoPresetId: String = "builtin.video.standard",
     val modelsReady: Boolean = false,
     val isInitializingModels: Boolean = false,
     val modelsPathHint: String = "",
-    val sourceFace: Bitmap? = null,
-    val sourceFaceValid: Boolean = false,
+    val sourceFaces: List<Bitmap> = emptyList(),
+    val validSourceCount: Int = 0,
+    val sourceDiagnostic: String? = null,
+    val targetReferenceFace: Bitmap? = null,
+    val targetReferenceValid: Boolean = false,
     val targetPhoto: Bitmap? = null,
     val resultPhoto: Bitmap? = null,
     val showOriginalPhoto: Boolean = false,
     val isProcessingPhoto: Boolean = false,
     val targetVideoUri: Uri? = null,
+    val videoDurationSec: Float = 0f,
     val videoProgress: Float? = null,
     val videoStatus: String? = null,
     val resultVideoUri: Uri? = null,
     val isSavingVideo: Boolean = false,
     val isPreparingSource: Boolean = false,
     val nsfwAlert: String? = null,
-    val statusMessage: String = "请选择一张参考人脸照片与目标照片"
-)
+    val statusMessage: String = "请选择一张或多张参考人脸照片"
+) {
+    val sourceFace: Bitmap? get() = sourceFaces.firstOrNull()
+    val sourceFaceValid: Boolean get() = validSourceCount > 0
+    val activePresets: List<ScenarioPreset> get() = presets.filter { it.scope == workspaceScope }
+    val selectedPresetId: String
+        get() = if (workspaceScope == PresetScope.PHOTO) selectedPhotoPresetId else selectedVideoPresetId
+    val selectedPreset: ScenarioPreset?
+        get() = activePresets.firstOrNull { it.id == selectedPresetId } ?: activePresets.firstOrNull()
+}
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
     private val engine = QnnSwapEngine(application)
+    private val presetManager = PresetManager(application)
     private var videoResult: File? = null
     private var videoJob: Job? = null
-    private val _uiState = MutableStateFlow(StudioUiState())
+    private val _uiState = MutableStateFlow(
+        StudioUiState(presets = PresetManager.builtInPresets() + presetManager.loadUserPresets())
+    )
     val uiState: StateFlow<StudioUiState> = _uiState
 
     init {
@@ -63,7 +81,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun initializeModels() {
-        if (engine.hasAllRequiredModels()) {
+        val hasDeOldify = File(engine.modelsDir, "deoldify_artistic.onnx").exists()
+        if (engine.hasAllRequiredModels() && hasDeOldify) {
             refreshModels()
             return
         }
@@ -126,52 +145,248 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         return uri.lastPathSegment
     }
 
-    fun setBackend(b: ComputeBackend) = _uiState.update { it.copy(config = it.config.copy(backend = b)) }
-    fun setFaceSelector(s: FaceSelector) = _uiState.update { it.copy(config = it.config.copy(faceSelector = s)) }
-    fun setProtectVideoGlasses(enabled: Boolean) = _uiState.update {
-        it.copy(config = it.config.copy(protectVideoGlasses = enabled))
+    // MARK: - Unified Config & Scenario Presets
+
+    fun updateConfig(mutate: (ProcessConfig) -> ProcessConfig) {
+        _uiState.update { it.copy(config = mutate(it.config)) }
     }
 
+    fun setBackend(b: ComputeBackend) = updateConfig { it.copy(backend = b) }
+    fun setProtectVideoGlasses(enabled: Boolean) = updateConfig { it.copy(protectVideoGlasses = enabled) }
     fun toggleCompareOriginal(v: Boolean) = _uiState.update { it.copy(showOriginalPhoto = v) }
     fun dismissNsfwAlert() = _uiState.update { it.copy(nsfwAlert = null) }
 
-    fun setSourceFace(uri: Uri) {
-        if (_uiState.value.videoProgress != null || _uiState.value.isPreparingSource) return
+    fun setWorkspaceScope(scope: PresetScope) {
+        if (_uiState.value.workspaceScope == scope) return
+        val targetId = if (scope == PresetScope.PHOTO) _uiState.value.selectedPhotoPresetId else _uiState.value.selectedVideoPresetId
+        val preset = _uiState.value.presets.firstOrNull { it.scope == scope && it.id == targetId }
+            ?: _uiState.value.presets.firstOrNull { it.scope == scope }
+        _uiState.update { st ->
+            st.copy(
+                workspaceScope = scope,
+                config = preset?.config?.copy(backend = st.config.backend) ?: st.config
+            )
+        }
+    }
+
+    fun applyPreset(preset: ScenarioPreset) {
+        _uiState.update { st ->
+            st.copy(
+                selectedPhotoPresetId = if (preset.scope == PresetScope.PHOTO) preset.id else st.selectedPhotoPresetId,
+                selectedVideoPresetId = if (preset.scope == PresetScope.VIDEO) preset.id else st.selectedVideoPresetId,
+                config = preset.config.copy(backend = st.config.backend),
+                statusMessage = "已应用${preset.scope.label}预设：${preset.name}"
+            )
+        }
+    }
+
+    fun saveNewPreset(name: String, note: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val scope = _uiState.value.workspaceScope
+        val preset = ScenarioPreset(
+            id = "user.${UUID.randomUUID()}",
+            name = trimmed,
+            note = note.trim().ifEmpty { "自定义${scope.label}场景预设" },
+            scope = scope,
+            isBuiltIn = false,
+            config = _uiState.value.config
+        )
+        val updated = _uiState.value.presets + preset
+        presetManager.saveUserPresets(updated)
+        _uiState.update { st ->
+            st.copy(
+                presets = updated,
+                selectedPhotoPresetId = if (scope == PresetScope.PHOTO) preset.id else st.selectedPhotoPresetId,
+                selectedVideoPresetId = if (scope == PresetScope.VIDEO) preset.id else st.selectedVideoPresetId,
+                statusMessage = "已保存${scope.label}预设：$trimmed"
+            )
+        }
+    }
+
+    fun updateSelectedPreset() {
+        val currentId = _uiState.value.selectedPresetId
+        val list = _uiState.value.presets.toMutableList()
+        val idx = list.indexOfFirst { it.id == currentId && !it.isBuiltIn }
+        if (idx < 0) return
+        list[idx] = list[idx].copy(config = _uiState.value.config)
+        presetManager.saveUserPresets(list)
+        _uiState.update {
+            it.copy(presets = list, statusMessage = "已覆盖更新预设：${list[idx].name}")
+        }
+    }
+
+    fun deleteSelectedPreset() {
+        val scope = _uiState.value.workspaceScope
+        val currentId = _uiState.value.selectedPresetId
+        val list = _uiState.value.presets.toMutableList()
+        val idx = list.indexOfFirst { it.id == currentId && !it.isBuiltIn }
+        if (idx < 0) return
+        val removedName = list.removeAt(idx).name
+        presetManager.saveUserPresets(list)
+        val fallback = list.firstOrNull { it.scope == scope }?.id
+            ?: if (scope == PresetScope.PHOTO) "builtin.photo.standard" else "builtin.video.standard"
+        _uiState.update { st ->
+            st.copy(
+                presets = list,
+                selectedPhotoPresetId = if (scope == PresetScope.PHOTO) fallback else st.selectedPhotoPresetId,
+                selectedVideoPresetId = if (scope == PresetScope.VIDEO) fallback else st.selectedVideoPresetId,
+                statusMessage = "已删除预设：$removedName"
+            )
+        }
+    }
+
+    fun resetAllSettings() {
+        val scope = _uiState.value.workspaceScope
+        val stdId = if (scope == PresetScope.PHOTO) "builtin.photo.standard" else "builtin.video.standard"
+        val std = _uiState.value.presets.firstOrNull { it.id == stdId }
+        if (std != null) {
+            applyPreset(std)
+        } else {
+            updateConfig { ProcessConfig(backend = it.backend) }
+        }
+        _uiState.update { it.copy(statusMessage = "已重置${scope.label}参数为默认值") }
+    }
+
+    fun exportSelectedPresetToUri(uri: Uri) {
+        val preset = _uiState.value.selectedPreset?.copy(config = _uiState.value.config) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val json = PresetManager.presetToJson(preset).toString(2)
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                _uiState.update { it.copy(statusMessage = "已导出预设：${preset.name}") }
+            }.onFailure { e ->
+                _uiState.update { it.copy(statusMessage = "导出预设失败：${e.message}") }
+            }
+        }
+    }
+
+    fun importPresetFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val text = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                    it.readBytes().toString(Charsets.UTF_8)
+                } ?: error("无法读取预设文件")
+                val scope = _uiState.value.workspaceScope
+                val imported = PresetManager.presetFromJson(JSONObject(text), forceNewId = true, fallbackScope = scope)
+                val updated = _uiState.value.presets + imported
+                presetManager.saveUserPresets(updated)
+                _uiState.update { st ->
+                    st.copy(
+                        presets = updated,
+                        workspaceScope = imported.scope,
+                        selectedPhotoPresetId = if (imported.scope == PresetScope.PHOTO) imported.id else st.selectedPhotoPresetId,
+                        selectedVideoPresetId = if (imported.scope == PresetScope.VIDEO) imported.id else st.selectedVideoPresetId,
+                        config = imported.config.copy(backend = st.config.backend),
+                        statusMessage = "已导入并应用${imported.scope.label}预设：${imported.name}"
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(statusMessage = "导入预设失败：${e.message}") }
+            }
+        }
+    }
+
+    // MARK: - Multi-Source Reference Faces
+
+    fun addSourceFaces(uris: List<Uri>) {
+        if (uris.isEmpty() || _uiState.value.videoProgress != null || _uiState.value.isPreparingSource) return
         _uiState.update { it.copy(isPreparingSource = true) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                prepareSourceFace(uri)
+                val backend = _uiState.value.config.backend
+                engine.setBackend(backend)
+                val added = ArrayList<Bitmap>()
+                var blocked = 0
+                for (uri in uris) {
+                    val bmp = runCatching { decodeRotatedBitmap(uri, maxDim = 1600) }.getOrNull() ?: continue
+                    if (runCatching { engine.isNsfw(bmp) }.getOrDefault(false)) {
+                        bmp.recycle()
+                        blocked++
+                        continue
+                    }
+                    added.add(bmp)
+                }
+                if (blocked > 0 && added.isEmpty()) {
+                    _uiState.update { it.copy(nsfwAlert = "检测到参考照片包含不适内容（NSFW），已自动拦截。") }
+                    return@launch
+                }
+                if (added.isEmpty()) {
+                    _uiState.update { it.copy(sourceDiagnostic = "无法读取参考照片，请选本地原图") }
+                    return@launch
+                }
+                val combined = _uiState.value.sourceFaces + added
+                _uiState.update { it.copy(sourceFaces = combined, statusMessage = "正在提取 ${combined.size} 张参考人脸融合特征...") }
+                val valid = engine.setSourceBitmaps(combined)
+                val msg = if (valid > 0) "✓ 已融合 $valid 张参考人脸特征" else "未检测到清晰人脸，请换清晰正面照"
+                _uiState.update {
+                    it.copy(
+                        validSourceCount = valid,
+                        sourceDiagnostic = if (valid > 0) null else msg,
+                        statusMessage = msg
+                    )
+                }
+            } catch (e: Exception) {
+                FaceDiagnostics.failure("reference inference", e)
+                _uiState.update { it.copy(sourceDiagnostic = "参考人脸处理失败", statusMessage = "参考人脸处理失败：${e.message}") }
             } finally {
                 _uiState.update { it.copy(isPreparingSource = false) }
             }
         }
     }
 
-    private fun prepareSourceFace(uri: Uri) {
-        val bmp = decodeRotatedBitmap(uri, maxDim = 1600) ?: return
-        if (runCatching { engine.isNsfw(bmp) }.getOrDefault(false)) {
-            bmp.recycle()
-            _uiState.update { it.copy(nsfwAlert = "检测到参考照片包含不适内容（NSFW），已自动拦截。") }
-            return
-        }
-        _uiState.update { it.copy(sourceFace = bmp, sourceFaceValid = false, statusMessage = "正在提取参考人脸特征...") }
-        try {
-            val ok = engine.setSourceBitmap(bmp)
+    fun removeSourceFace(index: Int) {
+        val current = _uiState.value.sourceFaces
+        if (index !in current.indices) return
+        val next = current.toMutableList()
+        next.removeAt(index)
+        _uiState.update { it.copy(sourceFaces = next) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val valid = if (next.isEmpty()) {
+                engine.clearSource(); 0
+            } else {
+                engine.setSourceBitmaps(next)
+            }
             _uiState.update {
                 it.copy(
-                    sourceFaceValid = ok,
-                    statusMessage = if (ok) "参考人脸特征已就绪" else "未在照片中检测到清晰人脸，请换一张正面照"
+                    validSourceCount = valid,
+                    statusMessage = if (valid > 0) "✓ 已融合 $valid 张参考人脸特征" else "已清空参考人脸"
                 )
             }
-        } catch (e: Throwable) {
-            _uiState.update { it.copy(statusMessage = "特征提取失败：${e.message}") }
         }
     }
 
-    fun clearSourceFace() {
+    fun clearSourceFaces() {
         engine.clearSource()
-        _uiState.update { it.copy(sourceFace = null, sourceFaceValid = false, statusMessage = "已清空参考人脸") }
+        _uiState.update {
+            it.copy(sourceFaces = emptyList(), validSourceCount = 0, sourceDiagnostic = null, statusMessage = "已清空参考人脸")
+        }
     }
+
+    // MARK: - Target Reference Face (for FaceSelectorMode.REFERENCE)
+
+    fun setTargetReferenceFace(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bmp = runCatching { decodeRotatedBitmap(uri, maxDim = 1200) }.getOrNull() ?: return@launch
+            val ok = engine.setTargetReferenceBitmap(bmp)
+            _uiState.update {
+                it.copy(
+                    targetReferenceFace = bmp,
+                    targetReferenceValid = ok,
+                    statusMessage = if (ok) "✓ 已锁定目标人物参考人脸" else "目标参考照中未检测到清晰人脸"
+                )
+            }
+        }
+    }
+
+    fun clearTargetReferenceFace() {
+        engine.clearTargetReference()
+        _uiState.update { it.copy(targetReferenceFace = null, targetReferenceValid = false) }
+    }
+
+    // MARK: - Photo Studio
 
     fun loadTargetPhoto(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -223,6 +438,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // MARK: - Video Studio
+
     fun selectVideo(uri: Uri) {
         if (_uiState.value.videoProgress != null || _uiState.value.isSavingVideo) return
         videoResult?.delete()
@@ -230,20 +447,40 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(targetVideoUri = uri, resultVideoUri = null, videoStatus = null)
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val durSec = runCatching {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(getApplication(), uri)
+                    (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000f
+                } finally {
+                    mmr.release()
+                }
+            }.getOrDefault(0f)
+            _uiState.update { st ->
+                val cfg = st.config
+                val nextCfg = if (durSec > 0.1f && (cfg.trimEndSec <= 0f || cfg.trimEndSec > durSec)) {
+                    cfg.copy(trimStartSec = cfg.trimStartSec.coerceAtMost((durSec - 0.1f).coerceAtLeast(0f)), trimEndSec = durSec)
+                } else cfg
+                st.copy(videoDurationSec = durSec, config = nextCfg)
+            }
+        }
     }
 
     fun processVideo() {
         val uri = _uiState.value.targetVideoUri ?: return
         val state = _uiState.value
-        if (!state.modelsReady || !state.sourceFaceValid || state.isPreparingSource ||
+        val canRun = (state.config.swapEnabled && state.sourceFaceValid) || state.config.colorizerEnabled
+        if (!state.modelsReady || !canRun || state.isPreparingSource ||
             state.isProcessingPhoto || state.videoProgress != null || state.isSavingVideo) return
 
         val context = getApplication<Application>()
-        val config = state.config.copy(faceSelector = FaceSelector.LARGEST)
+        val config = state.config
         _uiState.update { it.copy(videoProgress = 0f, videoStatus = "正在准备视频…") }
         videoJob = viewModelScope.launch {
             var temporaryFile: File? = null
             try {
+                val t0 = System.currentTimeMillis()
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     val file = File.createTempFile("morphoface-video-", ".mp4", context.cacheDir)
                     temporaryFile = file
@@ -252,10 +489,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     file
                 }
+                val sec = (System.currentTimeMillis() - t0) / 1000.0
                 videoResult?.delete()
                 videoResult = result
                 temporaryFile = null
-                _uiState.update { it.copy(resultVideoUri = Uri.fromFile(result), videoStatus = null) }
+                _uiState.update {
+                    it.copy(
+                        resultVideoUri = Uri.fromFile(result),
+                        videoStatus = String.format("处理完成 · 耗时 %.1f 秒（%s）", sec, engine.getLastBackendNote())
+                    )
+                }
             } catch (e: CancellationException) {
                 _uiState.update { it.copy(videoStatus = "已取消视频处理") }
                 throw e
@@ -337,19 +580,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveResultPhotoToGallery() {
         val bmp = _uiState.value.resultPhoto ?: return
+        val cfg = _uiState.value.config
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val resolver = getApplication<Application>().contentResolver
-                val name = "MorphoFace_${System.currentTimeMillis()}.png"
+                val isJpeg = cfg.photoExportFormat == PhotoExportFormat.JPEG
+                val ext = if (isJpeg) "jpg" else "png"
+                val mime = if (isJpeg) "image/jpeg" else "image/png"
+                val name = "MorphoFace_${System.currentTimeMillis()}.$ext"
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
                     put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/MorphoFace")
                 }
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: error("无法创建相册文件")
                 resolver.openOutputStream(uri)?.use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    if (isJpeg) {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, cfg.photoExportQuality.coerceIn(50, 100), out)
+                    } else {
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
                 }
                 _uiState.update { it.copy(statusMessage = "已保存到系统相册：Pictures/MorphoFace/$name") }
             } catch (e: Throwable) {
@@ -374,14 +625,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         } ?: ExifInterface.ORIENTATION_NORMAL
 
-        val degrees = when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> 0f
+        val m = Matrix().apply {
+            when (orientation) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+                ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(-90f); postScale(-1f, 1f) }
+            }
         }
-        if (degrees == 0f) return raw
-        val m = Matrix().apply { postRotate(degrees) }
+        if (m.isIdentity) return raw
         val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
         if (rotated !== raw) raw.recycle()
         return rotated
